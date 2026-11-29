@@ -189,6 +189,8 @@ struct AppConfig {
     var menuBar = true
     /// DeepSeek 本地账本（DSH 的 .dshw-usage.json），用来显示余额和峰谷
     var dshUsage = "~/.dsh/.dshw-usage.json"
+    /// 用一张自己的图替换触控栏上的小猫（留空则用默认的字符画猫）
+    var petImage = ""
     var lyrics = true
     var twoMachine = true
     var pcHost = "win-wsl"
@@ -239,6 +241,7 @@ struct AppConfig {
         if let b = obj["touchBar"] as? Bool { cfg.touchBar = b }
         if let b = obj["menuBar"] as? Bool { cfg.menuBar = b }
         if let s = obj["dshUsage"] as? String, !s.isEmpty { cfg.dshUsage = s }
+        if let s = obj["petImage"] as? String { cfg.petImage = s }
         if let b = obj["menuBar"] as? Bool { cfg.menuBar = b }
         if let b = obj["lyrics"] as? Bool { cfg.lyrics = b }
         if let b = obj["twoMachine"] as? Bool { cfg.twoMachine = b }

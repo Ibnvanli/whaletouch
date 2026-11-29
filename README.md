@@ -116,6 +116,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dshquota.watcher.p
 - 新增 `dsh` agent 的显示名和 bundle id
 - 新增 `menuBar` 配置项
 - `QuotaLine` 加 `isBalance` 标记：余额行不挤在 33pt 的百分比格里
+- 新增 `petImage` 配置项：用一张自己的图替换触控栏上的小猫（留空则用原来的字符画猫）
 
 详细 diff 见 commit。
 

@@ -47,6 +47,58 @@ enum PetPose: Equatable {
 }
 
 enum PetArt {
+    // MARK: 自定义图片（petImage 配置项）
+
+    /// 图片缓存，key = 路径 + 修改时间；改了图会自动重载
+    private static var customCache: [String: NSImage] = [:]
+
+    static func customImage(path: String) -> NSImage? {
+        guard !path.isEmpty else { return nil }
+        let fp = (path as NSString).expandingTildeInPath
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: fp),
+              let mt = attrs[.modificationDate] as? Date else { return nil }
+        let key = fp + "|" + String(mt.timeIntervalSince1970)
+        if let hit = customCache[key] { return hit }
+        guard let img = NSImage(contentsOfFile: fp) else { return nil }
+        if customCache.count > 8 { customCache.removeAll() }
+        customCache[key] = img
+        return img
+    }
+
+    /// 裁成正方形居中画进 box。
+    /// TouchBarArt.image 用 flipped=true（原点左上、y 向下），
+    /// 而 NSImage.draw 从下往上画，直接画会上下颠倒，所以先翻正坐标系。
+    static func drawCustom(_ img: NSImage, in box: NSRect) {
+        let src = img.size
+        guard src.width > 0, src.height > 0 else { return }
+
+        let side = min(src.width, src.height)
+        let crop = NSRect(x: (src.width - side) / 2,
+                          y: (src.height - side) / 2,
+                          width: side, height: side)
+        let d = min(box.width, box.height)
+        let dst = NSRect(x: box.midX - d / 2, y: box.midY - d / 2, width: d, height: d)
+
+        guard let ctx = NSGraphicsContext.current else {
+            img.draw(in: dst, from: crop, operation: .sourceOver, fraction: 1.0)
+            return
+        }
+        ctx.saveGraphicsState()
+        defer { ctx.restoreGraphicsState() }
+
+        if ctx.isFlipped {
+            let t = NSAffineTransform()
+            t.translateX(by: 0, yBy: box.height)
+            t.scaleX(by: 1, yBy: -1)
+            t.concat()
+            let f = NSRect(x: dst.minX, y: box.height - dst.maxY,
+                           width: dst.width, height: dst.height)
+            img.draw(in: f, from: crop, operation: .sourceOver, fraction: 1.0)
+        } else {
+            img.draw(in: dst, from: crop, operation: .sourceOver, fraction: 1.0)
+        }
+    }
+
     static let walkA = [
         "................",
         "............#.#.",
@@ -239,6 +291,16 @@ enum PetArt {
         let px = home ? homePixel : pixel
         let boxWidth = chip ? TouchBarArt.chipWidth : home ? homeWidth : width
         let unit = px / pixel
+
+        // 配了自己的图就用图
+        let custom = AppConfig.load().petImage
+        if !custom.isEmpty, let img = customImage(path: custom) {
+            return TouchBarArt.image(width: boxWidth) { rect in
+                TouchBarArt.pill(rect, chip ? TouchBarArt.chipFill : NSColor(white: 1, alpha: 0.1))
+                drawCustom(img, in: rect.insetBy(dx: 1.5, dy: 1.5))
+            }
+        }
+
         return TouchBarArt.image(width: boxWidth) { rect in
             TouchBarArt.pill(rect, chip ? TouchBarArt.chipFill : NSColor(white: 1, alpha: 0.1))
             let spriteWidth = 16 * px
