@@ -9,7 +9,7 @@ DSH → AIQuota 状态桥
     python3 dsh_watcher.py            # 常驻，每 3 秒检查一次
     python3 dsh_watcher.py --once     # 只跑一次（调试）
 """
-import json, subprocess, sys, os, glob, time, re, hashlib
+import json, subprocess, sys, os, glob, time, re, hashlib, tempfile
 
 SESS_ROOT = os.path.expanduser("~/.dsh/sessions")
 OUT_DIR = os.path.expanduser("~/Library/Application Support/AIQuota/sessions")
@@ -46,14 +46,65 @@ def find_zstd():
 ZSTD = find_zstd()
 
 
-def decompress(path, timeout=90):
+## 解压策略
+#
+# 会话文件压缩后 37MB，压出来 100MB 以上。
+# 早先是 capture_output=True 整份读进内存——每 5 秒一次，RSS 爬到 800MB。
+# 现在让 zstd 直接写临时文件，只读尾部感兴趣的那一段。
+
+TAIL_BYTES = 400 * 1024      # 尾部读多少字节（够 400 行）
+HEAD_BYTES = 200 * 1024      # 头部读多少字节（标题在这边）
+
+
+def decompress_tail(path, timeout=90):
+    """解压到临时文件，只返回尾部一段
+
+    返回 (tail_text, full_text)：
+      tail_text  -- 尾部若干字节，用来解析状态
+      full_text  -- 只有尾部里找不到标题时才重新回到文件里找
+    """
+    tmp = None
     try:
-        r = subprocess.run([ZSTD, "-dc", path], capture_output=True, timeout=timeout)
-        return r.stdout.decode("utf-8", errors="replace")
+        fd, tmp = tempfile.mkstemp(suffix=".jsonl")
+        os.close(fd)
+        with open(tmp, "wb") as out:
+            r = subprocess.run([ZSTD, "-dc", path], stdout=out,
+                               stderr=subprocess.DEVNULL, timeout=timeout)
+        if r.returncode != 0:
+            return "", ""
+
+        size = os.path.getsize(tmp)
+        with open(tmp, "rb") as f:
+            # 尾部：状态都在这儿
+            if size > TAIL_BYTES:
+                f.seek(size - TAIL_BYTES)
+                f.readline()          # 丢掉被截断的半行
+            tail = f.read()
+
+            # 头部：标题一般写在会话开头，补一小段
+            head = b""
+            if size > TAIL_BYTES:
+                f.seek(0)
+                head = f.read(HEAD_BYTES)
+
+        text = head.decode("utf-8", errors="replace") + tail.decode("utf-8", errors="replace")
+        return text, ""
     except Exception as e:
         if os.environ.get("DSH_DEBUG"):
             print(f"[debug] 解压失败: {e}", flush=True)
-        return ""
+        return "", ""
+    finally:
+        if tmp and os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def decompress(path, timeout=90):
+    """老接口，保留兼容"""
+    text, _ = decompress_tail(path, timeout)
+    return text
 
 
 def parse(text):

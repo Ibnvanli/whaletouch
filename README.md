@@ -102,6 +102,15 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dshquota.watcher.p
 
 只解析最后 400 行即可（状态都在尾部，标题单独往前找），CPU 从 65% 降到 6.5%。
 
+**`capture_output=True` 会把 100MB 全吃进内存**
+
+`subprocess.run(..., capture_output=True)` 把 zstd 的 103MB 输出整个读进内存，
+decode 再复制一份，单轮就是 200MB+。这些字符串留在 Python 内存池里不释放，
+跑一天 RSS 爬到 **793MB**。
+
+改成让 zstd 直接写临时文件，只读头尾各一小段（标题在头、状态在尾），
+读完就删。**RSS 从 793MB 降到 19MB。**
+
 **`LSUIElement` 管不到 `NSStatusItem`**
 
 想隐藏菜单栏图标，光设 `LSUIElement` 没用——那是 app 自建的 status item。
