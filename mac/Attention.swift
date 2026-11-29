@@ -26,11 +26,14 @@ struct AttentionItem {
         switch session.agent {
         case "codex": return "打开 Codex"
         case "zcode": return "打开 ZCode"
+        case "dsh": return ""          // DSH 不做跳转
         default: return "打开 Claude app"
         }
     }
 
-    var subtitle: String { action + " · " + destination }
+    var subtitle: String {
+        destination.isEmpty ? action : action + " · " + destination
+    }
 }
 
 enum Attention {
