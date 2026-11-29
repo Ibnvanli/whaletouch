@@ -1,6 +1,10 @@
-# AIQuota Touch Bar
+# WhaleTouch
 
 **把 AI 的工作进展、剩余额度和一只小猫，放到 MacBook Pro 的触控栏上。**
+
+> Fork 自 [shuai9928/aiquota-touchbar](https://github.com/shuai9928/aiquota-touchbar)（MIT）。
+> 这个分支加了 **DeepSeek Harness（DSH）** 支持——不用装 hooks，直接读它的本地会话文件，
+> 在触控栏显示 DSH 的会话状态、API 余额和峰谷时段。见 [DSH 支持](#dsh-支持)。
 
 Claude 和 Codex 同时干活时，低头就能看见谁在跑、谁在等你、哪一步出了问题。切到 AI 应用，触控栏还能显示这一轮的工作路线：读了什么、改了什么、测试过没过。
 
@@ -9,6 +13,113 @@ Claude 和 Codex 同时干活时，低头就能看见谁在跑、谁在等你、
 [演示视频](#演示视频) · [下载源码 ZIP](https://github.com/shuai9928/aiquota-touchbar/archive/refs/heads/main.zip) · [功能图解](#功能图解) · [安装与接入](#安装与接入) · [从源码构建](#从源码构建)
 
 源码采用 [MIT 许可](LICENSE)，可以直接下载、学习、修改和再分发；无需下载密码。第三方钢琴授权与演示配音的范围见文末和 [媒体说明](docs/media/README.md)。
+
+## DSH 支持
+
+[DeepSeek Harness](https://github.com/deepseek-ai/dsh) 的会话状态、余额和峰谷时段也能显示在触控栏上。
+
+```
+DSH   ¥24.20   0.66/日 · 谷时·13时后转峰      余额 + 峰谷
+DSH · 已完成 1分                              会话状态灯
+```
+
+### 和其他 AI 的区别
+
+Claude / Codex / ZCode 靠 **hooks** 提供状态——往它们的配置文件里写 hook 命令。
+DSH 没有这套机制，但它每次干活都往本地写会话记录，这里直接读那个文件。
+
+```
+~/.dsh/sessions/*/session.v4.jsonl.zstd
+       ↓  tools/dsh_watcher.py（每 5 秒）
+~/Library/Application Support/AIQuota/sessions/dsh-<id>.json
+       ↓
+AIQuota → 触控栏
+```
+
+**不装 hooks、不改 DSH 配置、不联网。**
+
+### 状态映射
+
+| DSH 记录 | 触控栏 |
+|---|---|
+| `turn/start` / `tool/call` | running（绿） |
+| `approval/asked` | waiting（橙，等你批准） |
+| `turn/end` (completed) | done（绿字） |
+| `turn/end` (其它) | error（红） |
+| 90 秒无动静的 running | 自动转 done |
+
+最后一条是必要的兜底：DSH 在等用户回话时不会写「结束」事件，状态会一直挂着 running。
+
+### 余额和峰谷
+
+从 DSH 自己的账本 `~/.dsh/.dshw-usage.json` 读：
+
+```
+余额 = dayStart - todayUsage
+```
+
+峰谷规则跟 DeepSeek 官方一致：
+
+```
+峰时  工作日 09:00-12:00, 14:00-18:00（北京时间）
+谷时  其余时间 + 周末 + 法定节假日全天
+```
+
+**注意**：这是 DSH 本地账本的估算值。DSH 界面上点「刷新余额」会调官方 API 拿精确值，两者可能有点出入。
+
+### 安装
+
+```bash
+# 1. 放脚本
+mkdir -p ~/Documents/whaletouch
+cp tools/dsh_watcher.py tools/quota.py ~/Documents/whaletouch/
+chmod +x ~/Documents/whaletouch/dsh_watcher.py
+
+# 2. 开机自启（先改 plist 里的路径）
+cp tools/local.dshquota.watcher.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dshquota.watcher.plist
+
+# 3. 配置（~/Library/Application Support/AIQuota/config.json）
+#    codex: []、claudeHistory: "" 去掉没装的 AI
+#    dshUsage: "~/.dsh/.dshw-usage.json"
+#    menuBar: false 不要菜单栏图标
+```
+
+### 踩过的坑
+
+**launchd 环境的 PATH 很干净**
+
+`zstd` 装在 `/opt/homebrew/bin`，launchd 里找不到。脚本里要自己找路径。
+
+**会话文件的时间戳可能在未来**
+
+按「离现在最近」选会话，不能按 mtime 最大值，否则会选错。
+
+**37MB 的会话文件每次都要整体解压**
+
+`jsonl.zstd` 是流式压缩，不能随机 seek。但真正慢的不是解压（0.33 秒），
+而是 Python 逐行 `json.loads`——37MB 压出来 103MB、十几万行，全量解析要 2 秒多。
+
+只解析最后 400 行即可（状态都在尾部，标题单独往前找），CPU 从 65% 降到 6.5%。
+
+**`LSUIElement` 管不到 `NSStatusItem`**
+
+想隐藏菜单栏图标，光设 `LSUIElement` 没用——那是 app 自建的 status item。
+加了 `menuBar` 配置项，设 false 就不创建。
+
+### 本分支改了什么
+
+`mac/AIQuota.swift` 和 `mac/AIPage.swift` 改了几处：
+
+- 新增 `DshQuota`：读本地账本，算余额和峰谷
+- `rows` 改成按 `windows` 是否为空过滤（没装的 AI 不占位）
+- 新增 `dsh` agent 的显示名和 bundle id
+- 新增 `menuBar` 配置项
+- `QuotaLine` 加 `isBalance` 标记：余额行不挤在 33pt 的百分比格里
+
+详细 diff 见 commit。
+
+---
 
 ## 演示视频
 

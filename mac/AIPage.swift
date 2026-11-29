@@ -17,6 +17,7 @@ struct QuotaLine: Equatable {
     var note: String
     var level: Level
     var spoken: String
+    var isBalance = false     // DSH：这一行是余额，不是百分比窗口
 
     static let weeklyThreshold: Double = 80
 
@@ -27,6 +28,15 @@ struct QuotaLine: Equatable {
     }
 
     static func make(_ p: Provider, now: Date) -> QuotaLine {
+        // DSH 的余额行：不显示百分比，直接显示金额
+        if p.name == "DSH", let w = p.windows.first {
+            let money = w.note ?? "—"
+            let parts = money.components(separatedBy: " · ")
+            let amount = parts.first ?? money
+            let rest = parts.count > 1 ? parts.dropFirst().joined(separator: " · ") : ""
+            return QuotaLine(name: p.name, pct: amount, tag: nil, note: rest,
+                             level: .calm, spoken: p.name + " " + money, isBalance: true)
+        }
         guard let first = p.windows.first else {
             let note = p.error == nil ? "暂无数据" : "出错"
             return QuotaLine(name: p.name, pct: "–", tag: nil, note: note, level: .dim, spoken: p.name + "：" + note)
@@ -146,9 +156,14 @@ extension TouchBarArt {
                 let name = fit(line.name, width: nameW, font: nameFont)
                 (name as NSString).draw(at: NSPoint(x: pad, y: y), withAttributes: [.font: nameFont,
                                                                                     .foregroundColor: dim ? NSColor.secondaryLabelColor : NSColor.labelColor])
-                let pw = width(line.pct, numFont)
-                (line.pct as NSString).draw(at: NSPoint(x: pad + nameW + 3 + pctW - pw, y: y), withAttributes: [.font: numFont, .foregroundColor: color])
-                var x = noteX
+                if line.isBalance {
+                    (line.pct as NSString).draw(at: NSPoint(x: pad + nameW + 3, y: y),
+                                                withAttributes: [.font: numFont, .foregroundColor: color])
+                } else {
+                    let pw = width(line.pct, numFont)
+                    (line.pct as NSString).draw(at: NSPoint(x: pad + nameW + 3 + pctW - pw, y: y), withAttributes: [.font: numFont, .foregroundColor: color])
+                }
+                var x = line.isBalance ? (pad + nameW + 3 + 52) : noteX
                 if let tag = line.tag {
                     (tag as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: [.font: nameFont, .foregroundColor: color])
                     x += width(tag, nameFont) + 3

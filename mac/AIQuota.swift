@@ -82,6 +82,93 @@ struct Provider {
 
 func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
 
+// MARK: - DeepSeek 余额与峰谷
+
+/// DSH 把用量记在本地账本里（~/.dsh/.dshw-usage.json）。
+/// 它记「今日开始时的余额」和「今天累计花了多少」，两者相减就是当前余额。
+/// 峰谷规则跟 DeepSeek 官方一致：工作日 9-12、14-18 是峰时；周末和法定节假日全天谷价。
+enum DshQuota {
+    static let peakHours = [(9, 12), (14, 18)]
+
+    static let holidays: Set<String> = [
+        "2026-01-01", "2026-01-02", "2026-01-03",
+        "2026-02-15", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19",
+        "2026-02-20", "2026-02-21", "2026-02-22", "2026-02-23",
+        "2026-04-04", "2026-04-05", "2026-04-06",
+        "2026-05-01", "2026-05-02", "2026-05-03", "2026-05-04", "2026-05-05",
+        "2026-06-19", "2026-06-20", "2026-06-21",
+        "2026-09-25", "2026-09-26", "2026-09-27",
+        "2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04",
+        "2026-10-05", "2026-10-06", "2026-10-07",
+    ]
+
+    static let bjCalendar: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(secondsFromGMT: 8 * 3600) ?? .current
+        return c
+    }()
+
+    static let dayFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.timeZone = TimeZone(secondsFromGMT: 8 * 3600)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        return f
+    }()
+
+    static func isPeak(_ date: Date) -> Bool {
+        let c = bjCalendar.dateComponents([.weekday, .hour], from: date)
+        guard let wd = c.weekday, let hour = c.hour else { return false }
+        if wd == 1 || wd == 7 { return false }
+        if holidays.contains(dayFmt.string(from: date)) { return false }
+        for (s, e) in peakHours where hour >= s && hour < e { return true }
+        return false
+    }
+
+    static func minutesToSwitch(from date: Date) -> Int? {
+        let cur = isPeak(date)
+        for m in 1...(60 * 24 * 3) {
+            let t = date.addingTimeInterval(TimeInterval(m * 60))
+            if isPeak(t) != cur { return m }
+        }
+        return nil
+    }
+
+    static func read(path: String) -> Provider? {
+        let fp = expand(path)
+        guard let data = FileManager.default.contents(atPath: fp),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let dayStart = num(obj["dayStart"])
+        let todayUse = num(obj["todayUsage"]) ?? 0
+        let lastBal = num(obj["lastBalance"])
+        guard let start = dayStart ?? lastBal else { return nil }
+
+        let balance = start - todayUse
+        let now = Date()
+        let peak = isPeak(now)
+        let mins = minutesToSwitch(from: now)
+
+        let tail: String
+        if let m = mins {
+            tail = (peak ? "峰时·" : "谷时·") + Fmt.short(TimeInterval(m * 60)) + (peak ? "后转谷" : "后转峰")
+        } else {
+            tail = peak ? "峰时" : "谷时"
+        }
+
+        var prov = Provider(name: "DSH")
+        prov.updatedAt = nil
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: fp),
+           let mt = attrs[.modificationDate] as? Date {
+            prov.updatedAt = mt
+        }
+        prov.staleAfter = 10 * 60
+        var w = QuotaWindow(label: "余额", short: "¥", used: 0)
+        w.note = String(format: "¥%.2f · %.2f/日 · %@", balance, todayUse, tail)
+        prov.windows = [w]
+        return prov
+    }
+}
+
 func expand(_ path: String) -> String { (path as NSString).expandingTildeInPath }
 
 // MARK: - 配置
@@ -98,6 +185,10 @@ struct AppConfig {
     var codex = [CodexAccount(label: "Codex", auth: "~/.codex/auth.json")]
     var refreshSeconds: Double = 60
     var touchBar = true
+    /// 菜单栏图标（设 false 就只剩触控栏那个小图标）
+    var menuBar = true
+    /// DeepSeek 本地账本（DSH 的 .dshw-usage.json），用来显示余额和峰谷
+    var dshUsage = "~/.dsh/.dshw-usage.json"
     var lyrics = true
     var twoMachine = true
     var pcHost = "win-wsl"
@@ -146,6 +237,9 @@ struct AppConfig {
         }
         if let n = num(obj["refreshSeconds"]) { cfg.refreshSeconds = max(30, n) }
         if let b = obj["touchBar"] as? Bool { cfg.touchBar = b }
+        if let b = obj["menuBar"] as? Bool { cfg.menuBar = b }
+        if let s = obj["dshUsage"] as? String, !s.isEmpty { cfg.dshUsage = s }
+        if let b = obj["menuBar"] as? Bool { cfg.menuBar = b }
         if let b = obj["lyrics"] as? Bool { cfg.lyrics = b }
         if let b = obj["twoMachine"] as? Bool { cfg.twoMachine = b }
         if let h = obj["pcHost"] as? String, !h.isEmpty { cfg.pcHost = h }
@@ -567,6 +661,7 @@ struct AgentSession {
         switch agent {
         case "codex": return "Codex"
         case "zcode": return "ZCode"
+        case "dsh": return "DSH"
         default: return "Claude"
         }
     }
@@ -575,6 +670,7 @@ struct AgentSession {
         switch agent {
         case "codex": return "com.openai.codex"
         case "zcode": return "dev.zcode.app"
+        case "dsh": return "com.deepseek.dsh"
         default: return "com.anthropic.claudefordesktop"
         }
     }
@@ -1344,6 +1440,7 @@ enum TwoMachine {
 final class AppModel: ObservableObject {
     @Published var claude = Provider(name: "Claude", detail: "桌面 app")
     @Published var codex: [Provider] = []
+    @Published var dsh: Provider?            // DeepSeek 余额（本地账本）
     @Published var zcode: Provider?          // ZCode 的本地 token 用量（没有 %，只有今日 / 近 7 天的记账数）
     @Published var now = Date()
     @Published var refreshing = false
@@ -1430,7 +1527,14 @@ final class AppModel: ObservableObject {
     private var sessionWatcher: DispatchSourceFileSystemObject?
     var onUpdate: (() -> Void)?
 
-    var rows: [Provider] { [claude] + codex }
+    /// 只把真正有数据的放进来：没装 Claude / Codex 时不占位
+    var rows: [Provider] {
+        var out: [Provider] = []
+        if !claude.windows.isEmpty { out.append(claude) }
+        out.append(contentsOf: codex.filter { !$0.windows.isEmpty })
+        if let d = dsh { out.append(d) }
+        return out
+    }
 
     /// 活跃任务优先，其余保留最近三天的项目入口。
     /// 被限流停下的 Claude 任务什么时候能继续：Claude 用到 95% 以上的那几个窗口里最晚重置的那个（推算的算「约」）；
@@ -1677,6 +1781,7 @@ final class AppModel: ObservableObject {
         }
         codex = results
         loadZcodeUsage()
+        dsh = DshQuota.read(path: config.dshUsage)
         lastFetch = Date()
         now = Date()
         refreshing = false
@@ -4033,19 +4138,23 @@ struct PopoverView: View {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     let model = AppModel()
-    private var statusItem: NSStatusItem!
+    private var statusItem: NSStatusItem?
     private let popover = NSPopover()
     private let touchBar = TouchBarItem()
     private var translateService: TranslateService?
     private var timers: [Timer] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.autosaveName = "AIQuota"
-        if let button = statusItem.button {
-            button.target = self
-            button.action = #selector(togglePopover(_:))
-            button.imagePosition = .imageOnly
+        // menuBar=false 时完全不建菜单栏图标，只在触控栏留 Control Strip 那个
+        if AppConfig.load().menuBar {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            item.autosaveName = "AIQuota"
+            if let button = item.button {
+                button.target = self
+                button.action = #selector(togglePopover(_:))
+                button.imagePosition = NSControl.ImagePosition.imageOnly
+            }
+            statusItem = item
         }
         let host = NSHostingController(rootView: PopoverView(model: model))
         host.sizingOptions = [.preferredContentSize]
@@ -4185,7 +4294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             popover.performClose(sender)
             return
         }
-        guard let button = statusItem.button else { return }
+        guard let button = statusItem?.button else { return }
         model.tick()
         model.updateLink(forceDetail: true, maxAge: 30)
         if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
@@ -4196,7 +4305,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func updateStatusItem() {
         let rows = model.rows
         let now = model.now
-        statusItem.button?.image = StatusImage.make(rows: rows, now: now)
+        statusItem?.button?.image = StatusImage.make(rows: rows, now: now)
         touchBar.update(rows: rows, lights: model.lights(at: now), tasks: model.tasks(at: now), now: now,
                         feedback: model.actionMessage, feedbackKey: model.actionSessionKey, copyingKey: model.copyingSessionKey,
                         lyric: model.lyric, link: model.link, shelf: model.shelf, shelfNote: model.shelfNote,
@@ -4208,7 +4317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                         zcodeUsage: model.zcode)
         touchBar.setShown(model.config.touchBar)
         model.syncReminders()
-        statusItem.button?.toolTip = rows.map { p in
+        statusItem?.button?.toolTip = rows.map { p in
             let parts = p.windows.map { w -> String in
                 let e = w.effective(at: now)
                 return "\(e.label) \(Fmt.pct(e.used))"
